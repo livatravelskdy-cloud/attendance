@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Liva Attendance</title>
+<meta name="theme-color" content="#EE1651">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:#f7f6f2;color:#1f1f1d;font-family:Arial,Helvetica,sans-serif}
+body{padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));max-width:520px;margin:0 auto}
+.bar{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.bar img{width:40px;height:40px;border-radius:10px}
+.bar h1{font-size:20px;margin:0;color:#EE1651;flex:1}
+#clock{color:#6b6a65;font-size:14px}
+.sub{color:#6b6a65;font-size:13px;margin:0 0 12px}
+.warn{background:#fbe9e7;color:#b3362d;border:1px solid #b3362d;border-radius:10px;padding:10px;font-size:14px;margin-bottom:10px;display:none}
+#msg{font-size:14px;color:#b3362d;min-height:18px;margin-bottom:6px}
+#msg.info{color:#1f3864}
+.card{background:#fff;border:1px solid #e3e1d9;border-radius:14px;padding:16px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center}
+.name{font-size:22px;font-weight:bold}
+.hrs{font-size:13px;color:#6b6a65}
+.line{font-size:15px;color:#6b6a65;margin:6px 0 14px;min-height:20px}
+.ok{color:#1f7a4d}
+.tag{display:inline-block;background:#fbe9e7;color:#b3362d;font-weight:bold;font-size:12px;padding:2px 8px;border-radius:6px;margin-left:6px}
+.btns{display:grid;gap:10px}
+button{font:inherit;font-weight:bold;font-size:19px;padding:22px 6px;border-radius:12px;cursor:pointer;border:1px solid #ccc;background:#fff;color:#1f1f1d}
+.in{background:#e6f4ec;color:#1f7a4d;border-color:#1f7a4d}
+.out{background:#fbe9e7;color:#b3362d;border-color:#b3362d}
+.small{font-size:15px;padding:12px}
+button:disabled{opacity:.5}
+.note{font-size:12px;color:#6b6a65;margin-top:6px}
+#install{display:none;width:100%;margin-bottom:10px;background:#EE1651;color:#fff;border-color:#EE1651}
+#camwrap{display:none;position:fixed;inset:0;background:#000;z-index:10;flex-direction:column;align-items:center;justify-content:center;padding:12px}
+#vid{width:100%;max-width:480px;max-height:70vh;border-radius:12px;transform:scaleX(-1);object-fit:cover;background:#222}
+.camb{display:grid;grid-template-columns:2fr 1fr;gap:10px;width:100%;max-width:480px;margin-top:14px}
+#codebox{display:none}
+#codebox input{width:100%;font-size:16px;padding:12px;border:1px solid #ccc;border-radius:10px;margin:8px 0}
+</style>
+</head>
+<body>
+<div class="bar"><img src="icon-192.png" alt=""><h1>Liva Attendance</h1><span id="clock"></span></div>
+<p class="sub" id="today"></p>
+<button id="install">Install app on this phone</button>
+<div class="warn" id="locbox">Location is OFF. Turn on location (GPS) and allow it for this app. Check In / Check Out will not work without location.</div>
+<div id="msg" class="info">Loading...</div>
+<div id="codebox" class="card">
+  <div style="font-weight:bold;margin-bottom:4px">Open your personal link</div>
+  <div class="hrs">Paste the personal attendance link you received from the office.</div>
+  <input id="codein" placeholder="https://.../exec?u=..." autocomplete="off">
+  <button class="in small" id="codesave" style="width:100%">Save</button>
+</div>
+<div id="card"></div>
+<div class="note" id="note" style="display:none">Each check-in and check-out needs a selfie (front camera) and your location.</div>
+
+<div id="camwrap">
+  <div style="color:#fff;font-size:15px;margin-bottom:10px">Look at the camera</div>
+  <video id="vid" playsinline autoplay muted></video>
+  <div class="camb">
+    <button id="snap" class="in">Take selfie</button>
+    <button id="camcancel" class="out">Cancel</button>
+  </div>
+</div>
+
+<script>
+var API='https://script.google.com/macros/s/AKfycby8tOzNcsVJi_SpjhjcEGUpVhlp1PfpHFcoPZ1Ncg6bQvJGZ7RD0_YvXQ6uIDGnYwO0/exec';
+var TZ='Asia/Kolkata', st=null, busy=false, pending=null, stream=null, CODE='';
+function $(id){return document.getElementById(id);}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
+function t(ms){return new Date(ms).toLocaleTimeString('en-IN',{timeZone:TZ,hour:'numeric',minute:'2-digit',hour12:true});}
+function d(ms){var m=Math.round(ms/60000);return Math.floor(m/60)+'h '+(m%60)+'m';}
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function say(text,info){var m=$('msg');m.textContent=text;m.className=info?'info':'';}
+function codeFrom(s){var m=String(s||'').match(/[?&]u=([A-Za-z0-9]+)/);if(m)return m[1];s=String(s||'').trim();return /^[A-Za-z0-9]{6,}$/.test(s)?s:'';}
+
+function call(body){
+  return fetch(API,{method:'POST',body:JSON.stringify(body)})
+    .then(function(r){return r.json();})
+    .then(function(j){if(!j.ok)throw new Error(j.error||'Something went wrong');return j.data;});
+}
+
+function placeTag(p){return (p&&p!=='At office'&&p!=='Manual entry')?'<span class="tag">'+esc(p)+'</span>':'';}
+function render(){
+  if(!st){$('card').innerHTML='';return;}
+  var p=st, line='Not checked in yet', cls='line';
+  if(p.outAt){line='In '+t(p.inAt)+' &middot; Out '+t(p.outAt)+' &middot; '+d(p.outAt-p.inAt);cls='line ok';}
+  else if(p.inAt){line='In since '+t(p.inAt);cls='line ok';}
+  if(p.inAt&&p.late) line+='<span class="tag">Late</span>';
+  if(p.inAt) line+=placeTag(p.inPlace);
+  if(p.outAt&&p.outPlace!==p.inPlace) line+=placeTag(p.outPlace);
+  $('card').innerHTML='<div class="card"><div class="row"><span class="name">'+esc(p.name)+'</span>'
+    +(p.start?'<span class="hrs">Starts '+esc(p.start)+'</span>':'')+'</div>'
+    +'<div class="'+cls+'">'+line+'</div>'
+    +'<div class="btns"><button class="in" data-a="in"'+(busy?' disabled':'')+'>Check In</button>'
+    +'<button class="out" data-a="out"'+(busy?' disabled':'')+'>Check Out</button></div></div>';
+  $('note').style.display='block';
+}
+$('card').addEventListener('click',function(e){var b=e.target.closest('button[data-a]');if(b)go(b.getAttribute('data-a'));});
+function show(s){st=s;busy=false;say('',true);render();}
+function fail(e){busy=false;pending=null;say((e&&e.message)?e.message:'Could not connect. Check internet and try again.');render();}
+
+function getLoc(){
+  return new Promise(function(res){
+    if(!navigator.geolocation){res(null);return;}
+    navigator.geolocation.getCurrentPosition(
+      function(p){res({lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy});},
+      function(){res(null);},
+      {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+  });
+}
+function locWarn(on){$('locbox').style.display=on?'block':'none';}
+
+function go(a){
+  if(busy||!st)return;
+  if(a==='in'&&st.inAt){say('Already checked in at '+t(st.inAt));return;}
+  if(a==='out'&&!st.inAt){say('Check in first');return;}
+  if(a==='out'&&st.outAt){say('Already checked out at '+t(st.outAt));return;}
+  pending=a;
+  say('Opening the front camera...',true);
+  openCam();
+}
+function openCam(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){pending=null;say('This phone browser cannot open the camera. Open the app in Chrome.');return;}
+  navigator.mediaDevices.getUserMedia({video:{facingMode:{exact:'user'},width:{ideal:720},height:{ideal:960}},audio:false})
+    .catch(function(){return navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});})
+    .then(function(s){
+      stream=s;var v=$('vid');v.srcObject=s;$('camwrap').style.display='flex';
+      var p=v.play();if(p&&p.catch)p.catch(function(){});
+      say('',true);
+    })
+    .catch(function(){pending=null;say('Camera permission is blocked. Allow camera for this app in the phone settings and try again.');});
+}
+function closeCam(){
+  if(stream){stream.getTracks().forEach(function(x){x.stop();});stream=null;}
+  $('camwrap').style.display='none';
+}
+$('camcancel').addEventListener('click',function(){closeCam();pending=null;say('Cancelled. Nothing was saved.',true);});
+$('snap').addEventListener('click',function(){
+  var v=$('vid');
+  if(!v.videoWidth){say('Camera is starting, try again.');return;}
+  var max=640,k=Math.min(1,max/Math.max(v.videoWidth,v.videoHeight));
+  var c=document.createElement('canvas');c.width=Math.round(v.videoWidth*k);c.height=Math.round(v.videoHeight*k);
+  c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+  var data=c.toDataURL('image/jpeg',0.7);
+  closeCam();
+  if(!pending)return;
+  var a=pending;pending=null;
+  busy=true;render();say('Getting location...',true);
+  getLoc().then(function(loc){
+    if(!loc){busy=false;locWarn(true);say('Location not found. Turn on location (GPS) and tap the button again. Nothing was saved.');render();return;}
+    locWarn(false);say('Saving...',true);
+    call({action:'mark',code:CODE,a:a,photo:data,loc:loc}).then(show).catch(fail);
+  });
+});
+
+function load(){call({action:'state',code:CODE}).then(show).catch(fail);}
+function start(){
+  $('codebox').style.display='none';
+  say('Loading...',true);
+  load();
+  getLoc().then(function(l){locWarn(!l);});
+  setInterval(function(){if(!busy&&!pending)load();},60000);
+}
+$('codesave').addEventListener('click',function(){
+  var c=codeFrom($('codein').value);
+  if(!c){say('That link is not valid. Paste the full personal link.');return;}
+  CODE=c;store('livaCode',c);start();
+});
+
+var deferred=null;
+window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();deferred=e;$('install').style.display='block';});
+$('install').addEventListener('click',function(){if(!deferred)return;deferred.prompt();deferred.userChoice.finally(function(){deferred=null;$('install').style.display='none';});});
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(function(){});}
+
+function tick(){$('clock').textContent=t(Date.now());}
+$('today').textContent=new Date().toLocaleDateString('en-IN',{timeZone:TZ,weekday:'long',day:'numeric',month:'long',year:'numeric'});
+tick();setInterval(tick,15000);
+
+CODE=codeFrom(location.search)||store('livaCode')||'';
+if(codeFrom(location.search)){store('livaCode',CODE);}
+if(CODE){start();}
+else{say('',true);$('codebox').style.display='block';}
+</script>
+</body>
+</html>
